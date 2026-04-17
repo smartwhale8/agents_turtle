@@ -1,0 +1,44 @@
+# Declarative workload identity.
+#
+# This is what replaces hand-running `spire-server entry create`. The SPIRE
+# Controller Manager watches ClusterSPIFFEID resources and reconciles them
+# into registration entries on the SPIRE Server. Git-committable, audit-
+# friendly, PR-reviewable — this is how real deployments work.
+#
+# The `spiffeIDTemplate` is a Go template with access to pod/namespace
+# metadata. Below we derive the SPIFFE ID from the service account name,
+# which ties identity to the K8s RBAC boundary.
+#
+# The `podSelector` is the authorization policy: only pods matching these
+# labels in the matched namespaces will be issued this SPIFFE ID.
+
+---
+apiVersion: spire.spiffe.io/v1alpha1
+kind: ClusterSPIFFEID
+metadata:
+  name: workload-a
+spec:
+  # spiffe://oricastle.demo/ns/agents/sa/workload-a
+  spiffeIDTemplate: 'spiffe://{{ .TrustDomain }}/ns/{{ .PodMeta.Namespace }}/sa/{{ .PodSpec.ServiceAccountName }}'
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: workload-a
+      com.oricastle.workload: "a"
+  namespaceSelector:
+    matchLabels:
+      spire-managed: "true"
+
+---
+apiVersion: spire.spiffe.io/v1alpha1
+kind: ClusterSPIFFEID
+metadata:
+  name: workload-b
+spec:
+  spiffeIDTemplate: 'spiffe://{{ .TrustDomain }}/ns/{{ .PodMeta.Namespace }}/sa/{{ .PodSpec.ServiceAccountName }}'
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: workload-b
+      com.oricastle.workload: "b"
+  namespaceSelector:
+    matchLabels:
+      spire-managed: "true"

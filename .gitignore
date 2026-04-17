@@ -1,0 +1,43 @@
+# Private working docs — not for the public repo
+spiffe-boltmcp-context.md
+PROGRESS.md
+NOTES.md
+notes/
+private/
+
+# Claude Code local settings, memory, and session state
+.claude/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*~
+
+# Node (for future docs site)
+node_modules/
+dist/
+build/
+.next/
+
+# Python (for future prototypes / SDK experiments)
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Kube / SPIRE local state
+kubeconfig.tmp
+*.kubeconfig
+*.pem.key
+demo/.env
+
+# Helm artifacts
+charts/
+*.tgz

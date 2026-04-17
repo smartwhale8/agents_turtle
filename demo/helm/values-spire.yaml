@@ -1,0 +1,38 @@
+# Values for the spiffe/spire chart.
+#
+# The hardened chart defaults are already production-shaped (non-root,
+# NetworkPolicies, PodSecurityContext, HA-capable). We override only the
+# things that are specific to this demo: trust domain name and
+# (for local use) single-replica server.
+#
+# Nothing here weakens security posture. HA count is a capacity knob.
+
+global:
+  spire:
+    # Matches our previous compose demo. Everything in this cluster will
+    # receive SPIFFE IDs under this trust domain.
+    trustDomain: oricastle.demo
+
+    # Chart defaults are Kubernetes-native attestors. Listed here for clarity.
+    clusterName: spire-demo
+
+spire-server:
+  # Single replica is fine for local. Prod runs 3 behind a headless service
+  # with a shared datastore. The chart supports both — this is a capacity
+  # knob, not a structural shortcut.
+  replicaCount: 1
+
+  # Controller Manager is on by default in the hardened chart. Stating it
+  # explicitly so the intent is visible: we want ClusterSPIFFEID CRDs to
+  # reconcile into registration entries. No hand-running `entry create`.
+  controllerManager:
+    enabled: true
+
+spire-agent:
+  # Agent is a DaemonSet by default — runs on every node including
+  # control-plane. Good, because SPIRE agent must be on any node that hosts
+  # attested workloads.
+  tolerations:
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+      effect: NoSchedule

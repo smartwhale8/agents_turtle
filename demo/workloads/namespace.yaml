@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: agents
+  labels:
+    # Label used by ClusterSPIFFEID selectors to scope which namespaces
+    # the identity applies to. Production: one CRD per logical app, scoped
+    # narrowly via labels/namespace — not broad selectors.
+    spire-managed: "true"

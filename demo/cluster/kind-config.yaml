@@ -1,0 +1,27 @@
+# kind cluster config for the SPIRE/SPIFFE demo.
+#
+# Three nodes so the agent DaemonSet has something to spread across. Running
+# the agent on every node (including control-plane) mirrors the real production
+# pattern where *any* node that runs attested workloads needs a SPIRE agent.
+#
+# We enable ServiceAccountIssuerDiscovery and a projected service account
+# token audience so k8s_psat attestation works cleanly — see the Helm values
+# file for the corresponding attestor configuration.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: spire-demo
+nodes:
+  - role: control-plane
+    kubeadmConfigPatches:
+      - |
+        kind: ClusterConfiguration
+        apiServer:
+          extraArgs:
+            # Required for k8s_psat attestor: the server token's audience is
+            # validated by the SPIRE Server calling TokenReview, and that
+            # validation only succeeds if the API server trusts the issuer.
+            service-account-issuer: https://kubernetes.default.svc.cluster.local
+            service-account-jwks-uri: https://kubernetes.default.svc.cluster.local/openid/v1/jwks
+            api-audiences: "spire-server,https://kubernetes.default.svc.cluster.local"
+  - role: worker
+  - role: worker
