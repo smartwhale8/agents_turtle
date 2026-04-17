@@ -22,11 +22,20 @@ Walkthrough of SPIFFE IDs, SVIDs, trust domains, the Workload API, and two-phase
 
 - `cluster/kind-config.yaml`: 3-node kind cluster with the API server flags required for PSAT attestation
 - `helm/values-spire.yaml`: overrides for the `spiffe/spire` chart (trust domain, cluster name, replica count)
-- `workloads/`: sample workloads plus `ClusterSPIFFEID` CRDs (declarative identity policy)
+- `workloads/`: sample workloads (`mtls-client`, `mtls-server`) plus `ClusterSPIFFEID` CRDs (declarative identity policy)
 - `RUNBOOK.md`: narrated walkthrough of the full flow
 - `BREAK.md`: deliberate-failure exercises
 
 Architecture: `k8s_psat` node attestation, SPIRE Controller Manager reconciling `ClusterSPIFFEID` CRDs into registration entries, SPIFFE CSI driver projecting the Workload API socket into pods. This is the pattern deployed by enterprises running SPIRE in production. The deltas from a production deployment are HA replica count (single server) and the absence of an upstream CA chain. Both are configuration choices rather than architectural shortcuts.
+
+### `code/mtls/`: Go client and server demonstrating SPIFFE mTLS
+
+Two small Go binaries built on `github.com/spiffe/go-spiffe/v2`:
+
+- `code/mtls/server/`: HTTPS server that fetches its SVID from the Workload API, requires incoming peers to present a valid SVID from the same trust domain, and echoes the caller's verified SPIFFE ID back in the response.
+- `code/mtls/client/`: HTTPS client that fetches its SVID and calls the server on a loop, refusing to connect unless the server presents a specific expected SPIFFE ID.
+
+Built into distroless non-root container images via multi-stage Docker builds. `scripts/build-and-load.sh` compiles both and loads them into the running kind cluster.
 
 ## Quickstart
 
@@ -34,10 +43,11 @@ Architecture: `k8s_psat` node attestation, SPIRE Controller Manager reconciling 
 
 ```bash
 # Prereqs: Docker, kubectl, kind, helm
-cd demo
 
-kind create cluster --config cluster/kind-config.yaml
+# 1. Create the cluster
+kind create cluster --config demo/cluster/kind-config.yaml
 
+# 2. Install SPIRE via the official hardened chart
 helm repo add spiffe https://spiffe.github.io/helm-charts-hardened/
 helm repo update
 
@@ -46,30 +56,32 @@ helm upgrade --install --create-namespace --namespace spire-mgmt \
 
 helm upgrade --install --create-namespace --namespace spire-server \
   spire spiffe/spire --version 0.28.4 \
-  --values helm/values-spire.yaml
+  --values demo/helm/values-spire.yaml
 
-kubectl apply -f workloads/namespace.yaml
-kubectl apply -f workloads/clusterspiffeids.yaml
-kubectl apply -f workloads/workload-a.yaml
-kubectl apply -f workloads/workload-b.yaml
+# 3. Build the mTLS demo workloads and load them into the cluster
+./scripts/build-and-load.sh
+
+# 4. Deploy the workloads
+kubectl apply -f demo/workloads/namespace.yaml
+kubectl apply -f demo/workloads/clusterspiffeids.yaml
+kubectl apply -f demo/workloads/mtls-server.yaml
+kubectl apply -f demo/workloads/mtls-client.yaml
 ```
 
-Once the pods are `Running`, fetch a workload's SVID:
+Once the pods are `Running`, watch the mTLS traffic:
 
 ```bash
-POD=$(kubectl -n agents get pod -l app.kubernetes.io/name=workload-a \
-  -o jsonpath='{.items[0].metadata.name}')
-
-kubectl -n agents exec "$POD" -- /opt/spire/bin/spire-agent api fetch x509 \
-  -socketPath /spiffe-workload-api/spire-agent.sock
+kubectl -n agents logs -f -l app.kubernetes.io/name=mtls-server
+# In another terminal:
+kubectl -n agents logs -f -l app.kubernetes.io/name=mtls-client
 ```
 
-You will see a SPIFFE ID like `spiffe://oricastle.demo/ns/agents/sa/workload-a` issued to a pod that has zero environment variables, zero Secret mounts, and zero bearer tokens. See [demo/RUNBOOK.md](demo/RUNBOOK.md) for the full narrated flow.
+The server logs will show each incoming request attributed to a verified SPIFFE ID (`request from spiffe://oricastle.demo/ns/agents/sa/mtls-client`), and the client logs will show successful `200 OK` responses including the server's SPIFFE ID. Neither pod has any credentials configured. See [demo/RUNBOOK.md](demo/RUNBOOK.md) for the full narrated flow.
 
 ## Roadmap
 
-- [x] **Identity without secrets.** Production-shaped SPIRE on Kubernetes with CRD-driven identity policy. Sample workloads receive distinct SPIFFE IDs via platform attestation, with no credentials provisioned into them. _(This repo, today.)_
-- [ ] **Workload-to-workload authentication.** A `go-spiffe` mTLS client/server pair demonstrating end-to-end authenticated communication between two workloads with no shared secret anywhere in the stack.
+- [x] **Identity without secrets.** Production-shaped SPIRE on Kubernetes with CRD-driven identity policy. Sample workloads receive distinct SPIFFE IDs via platform attestation, with no credentials provisioned into them.
+- [x] **Workload-to-workload authentication.** A `go-spiffe` mTLS client/server pair (see [code/mtls/](code/mtls/)) demonstrating end-to-end authenticated communication between two pods. Each side verifies the other's SPIFFE ID before the TLS handshake completes; the server extracts the caller's SPIFFE ID from the peer certificate and logs it on every request. Zero shared secrets anywhere.
 - [ ] **MCP server as a first-class identified workload.** A [Model Context Protocol](https://modelcontextprotocol.io) server deployed with its own `ClusterSPIFFEID`. Demonstrates the operational shift when every tool invocation carries a verified workload identity.
 
 Subsequent work extends toward authorization, scoped context access, and on-behalf-of flows: the layer on top of identity that determines what a verified agent is allowed to do. This is where the open problems for AI agent systems live, and where the project is heading.

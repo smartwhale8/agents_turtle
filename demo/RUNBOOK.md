@@ -73,15 +73,18 @@ If any of the terms in the second column are new, Section 3 of
   │   │  (per node)   │◄─ Workload API socket ─┐                │
   │   └───────────────┘                        │ projected via  │
   │                                            │ csi.spiffe.io  │
-  │                                     ┌──────▼──────┐         │
-  │                                     │ workload-a  │         │
-  │                                     │  pod        │         │
-  │                                     │  (SA:       │         │
-  │                                     │   workload-a)         │
-  │                                     └─────────────┘         │
-  │                                     ┌─────────────┐         │
-  │                                     │ workload-b  │         │
-  │                                     └─────────────┘         │
+  │                                     ┌──────▼───────┐        │
+  │                                     │ mtls-client  │        │
+  │                                     │  pod         │        │
+  │                                     └──────┬───────┘        │
+  │                                            │ mTLS, each     │
+  │                                            │ side verifies  │
+  │                                            │ the other's    │
+  │                                            │ SPIFFE ID      │
+  │                                     ┌──────▼───────┐        │
+  │                                     │ mtls-server  │        │
+  │                                     │  pod         │        │
+  │                                     └──────────────┘        │
   └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -112,9 +115,17 @@ deploys without these flags, attestation silently fails, and every Agent
 crashes with a cryptic error. Setting them upfront saves an hour of
 debugging.
 
-**What you should see.** `kubectl get nodes` returns three nodes, all
-`Ready`. The `CONTAINER-RUNTIME` column shows `containerd`. This is the
-same Kubernetes API running in large-scale production, with fewer machines.
+**What you should see.**
+
+```console
+$ kubectl get nodes -o wide
+NAME                       STATUS   ROLES           AGE     VERSION   INTERNAL-IP   CONTAINER-RUNTIME
+spire-demo-control-plane   Ready    control-plane   30s     v1.35.0   172.27.0.2    containerd://2.2.0
+spire-demo-worker          Ready    <none>          15s     v1.35.0   172.27.0.3    containerd://2.2.0
+spire-demo-worker2         Ready    <none>          15s     v1.35.0   172.27.0.4    containerd://2.2.0
+```
+
+Three nodes, all `Ready`. The `CONTAINER-RUNTIME` column shows `containerd`. This is the same Kubernetes API running in large-scale production, with fewer machines.
 
 ## Step 2: Install SPIRE CRDs, then the SPIRE stack
 
@@ -159,19 +170,36 @@ in the security posture is weakened.
 
 **What you should see.**
 
-```bash
-kubectl -n spire-server get all
+```console
+$ kubectl -n spire-server get all
+NAME                                                       READY   STATUS    RESTARTS   AGE
+pod/spire-agent-6hwwn                                      1/1     Running   0          1m
+pod/spire-agent-7m8w6                                      1/1     Running   0          1m
+pod/spire-agent-rvl22                                      1/1     Running   0          1m
+pod/spire-server-0                                         2/2     Running   0          1m
+pod/spire-spiffe-csi-driver-772v6                          2/2     Running   0          1m
+pod/spire-spiffe-csi-driver-d9ktx                          2/2     Running   0          1m
+pod/spire-spiffe-oidc-discovery-provider-c47dbdfb4-56gcx   2/2     Running   0          1m
+
+NAME                                           TYPE        CLUSTER-IP      PORT(S)   AGE
+service/spire-controller-manager-webhook       ClusterIP   10.96.185.158   443/TCP   1m
+service/spire-server                           ClusterIP   10.96.161.73    443/TCP   1m
+service/spire-spiffe-oidc-discovery-provider   ClusterIP   10.96.83.236    443/TCP   1m
+
+NAME                                     DESIRED   CURRENT   READY   AGE
+daemonset.apps/spire-agent               3         3         3       1m
+daemonset.apps/spire-spiffe-csi-driver   2         2         2       1m
+
+NAME                            READY   AGE
+statefulset.apps/spire-server   1/1     1m
 ```
 
-- `spire-server-0`: one pod running two containers, the SPIRE Server itself
-  (the signing authority) and the Controller Manager (the thing that watches
-  ClusterSPIFFEIDs).
+The pieces:
+
+- `spire-server-0`: one pod running two containers, the SPIRE Server itself (the signing authority) and the Controller Manager (the thing that watches ClusterSPIFFEIDs).
 - `spire-agent-*`: three pods, one per node (that is the DaemonSet).
-- `spire-spiffe-csi-driver-*`: the CSI drivers that make the Workload API
-  socket available to pods on each worker node.
-- `spire-spiffe-oidc-discovery-provider-*`: exposes a JWKS endpoint so
-  cloud providers can federate SPIFFE identities into their own IAM systems.
-  Unused today, worth knowing exists.
+- `spire-spiffe-csi-driver-*`: the CSI drivers that make the Workload API socket available to pods on each worker node.
+- `spire-spiffe-oidc-discovery-provider-*`: exposes a JWKS endpoint so cloud providers can federate SPIFFE identities into their own IAM systems. Unused today, worth knowing exists.
 
 ## Step 3: Look at the built-in identities
 
@@ -186,10 +214,28 @@ a rule of the form "workload with these attested properties gets this SPIFFE
 ID." Before you deploy your own workloads, you might expect this list to be
 empty. It isn't, and the reason is worth pausing on.
 
-Even before you have deployed a single workload of your own, there are
-registration entries already present: one for the OIDC Discovery Provider,
-and entries for internal SPIRE components that the chart deploys. The parent
-IDs on those entries look like:
+**What you should see** (at this point, with no user workloads deployed yet):
+
+```console
+Found 1 entry
+Entry ID         : spire-demo.f5099d1f-59e8-4ddf-b203-eafdef2156e9
+SPIFFE ID        : spiffe://oricastle.demo/ns/spire-server/sa/spire-spiffe-oidc-discovery-provider
+Parent ID        : spiffe://oricastle.demo/spire/agent/k8s_psat/spire-demo/b8d23616-dcf4-400f-bd11-3d9e7e4693e6
+Revision         : 0
+X509-SVID TTL    : default
+JWT-SVID TTL     : default
+Selector         : k8s:pod-uid:1598238d-f63b-49ac-9bdd-7d1811e291da
+DNS name         : oidc-discovery.oricastle.demo
+DNS name         : spire-spiffe-oidc-discovery-provider
+DNS name         : spire-spiffe-oidc-discovery-provider.spire-server
+DNS name         : spire-spiffe-oidc-discovery-provider.spire-server.svc
+DNS name         : spire-spiffe-oidc-discovery-provider.spire-server.svc.cluster.local
+Hint             : oidc-discovery-provider
+```
+
+One entry already exists, for the OIDC Discovery Provider the hardened
+chart deployed as part of SPIRE. The parent ID (the ID of whichever SPIRE
+Agent will attest this workload) follows a consistent pattern:
 
 ```
 spiffe://oricastle.demo/spire/agent/k8s_psat/spire-demo/<node-uuid>
@@ -212,23 +258,46 @@ cryptographically validated by Kubernetes itself.
 
 ## Step 4: Deploy the sample workloads
 
+Before the first apply, build the workload container images and load them
+into the kind cluster. kind does not pull local images by default, so this
+step is needed once (and any time you change the code):
+
+```bash
+./scripts/build-and-load.sh
+```
+
+This compiles two tiny Go binaries (`mtls-server` and `mtls-client`) inside
+a multi-stage Docker build, produces distroless non-root images, and loads
+both into every kind node. The Go source lives in `code/mtls/`.
+
+Now apply the workload manifests:
+
 ```bash
 kubectl apply -f workloads/namespace.yaml
 kubectl apply -f workloads/clusterspiffeids.yaml
-kubectl apply -f workloads/workload-a.yaml
-kubectl apply -f workloads/workload-b.yaml
+kubectl apply -f workloads/mtls-server.yaml
+kubectl apply -f workloads/mtls-client.yaml
 kubectl -n agents get pods -o wide
 ```
 
-**What just got deployed**: two small sample applications (`workload-a` and
-`workload-b`), each running in its own pod in the `agents` namespace. Each
-one has a distinct Kubernetes *service account* (think of service accounts
-as a pod's local username) and distinct labels. Look at the pod manifests
-and you will see what is absent: no environment variable holding an API
-key, no Secret volume holding a credential, no bearer token anywhere. The
-only unusual thing mounted into each pod is a Unix domain socket
-(`csi.spiffe.io` at `/spiffe-workload-api`), projected by the SPIFFE CSI
-driver.
+**What you should see** (after a few seconds for images to start):
+
+```console
+$ kubectl -n agents get pods -o wide
+NAME                           READY   STATUS    RESTARTS   AGE   IP           NODE
+mtls-client-767dcb48bb-nkkts   1/1     Running   0          10s   10.244.1.7   spire-demo-worker
+mtls-server-85b7fcf55f-xxtlr   1/1     Running   0          10s   10.244.1.6   spire-demo-worker
+```
+
+**What just got deployed**: two small applications (`mtls-server` and
+`mtls-client`), each running in its own pod in the `agents` namespace.
+Each one has a distinct Kubernetes *service account* (think of service
+accounts as a pod's local username) and distinct labels. Look at the pod
+manifests and you will see what is absent: no environment variable holding
+an API key, no Secret volume holding a credential, no bearer token
+anywhere. The only unusual thing mounted into each pod is a Unix domain
+socket (`csi.spiffe.io` at `/spiffe-workload-api`), projected by the SPIFFE
+CSI driver.
 
 We also deployed two `ClusterSPIFFEID` resources, one per workload. Each
 one is a short YAML file saying "any pod with these labels gets this
@@ -238,28 +307,51 @@ SPIFFE ID." They look like this (simplified):
 spiffeIDTemplate: 'spiffe://{{ .TrustDomain }}/ns/{{ .PodMeta.Namespace }}/sa/{{ .PodSpec.ServiceAccountName }}'
 podSelector:
   matchLabels:
-    app.kubernetes.io/name: workload-a
-    com.oricastle.workload: "a"
+    app.kubernetes.io/name: mtls-server
+    com.oricastle.workload: "mtls-server"
 ```
 
-This is the entire identity policy for `workload-a`. The template substitutes
-values from each matching pod's metadata: the `ns/agents/sa/workload-a`
-suffix of the resulting SPIFFE ID is derived from the pod's namespace and
-service account. This is how identities stay consistent even as pods come
-and go.
+This is the entire identity policy for `mtls-server`. The template
+substitutes values from each matching pod's metadata: the
+`ns/agents/sa/mtls-server` suffix of the resulting SPIFFE ID is derived
+from the pod's namespace and service account. Identities stay consistent
+even as pods come and go.
 
 ## Step 5: See the CRD to entry reconciliation
 
 ```bash
-kubectl get clusterspiffeid workload-a workload-b
+kubectl get clusterspiffeid mtls-client mtls-server
 
 MSYS_NO_PATHCONV=1 kubectl -n spire-server exec spire-server-0 -c spire-server \
   -- /opt/spire/bin/spire-server entry show
 ```
 
-**What this shows.** The list now includes registration entries for:
-- `spiffe://oricastle.demo/ns/agents/sa/workload-a`
-- `spiffe://oricastle.demo/ns/agents/sa/workload-b`
+**What you should see**: the list now includes entries for
+`mtls-client` and `mtls-server`, alongside the built-in OIDC entry from
+Step 3. Two new entries have been auto-reconciled from your CRDs:
+
+```console
+Found 3 entries
+
+Entry ID         : spire-demo.a6a14cc9-3cb1-44b9-b934-36c3307938b1
+SPIFFE ID        : spiffe://oricastle.demo/ns/agents/sa/mtls-client
+Parent ID        : spiffe://oricastle.demo/spire/agent/k8s_psat/spire-demo/b8d23616-dcf4-400f-bd11-3d9e7e4693e6
+Selector         : k8s:pod-uid:bd51e0a7-e1e3-42e9-a0c5-53c2064286e6
+
+Entry ID         : spire-demo.c4808b50-36e1-4e49-ab70-ce271b36000e
+SPIFFE ID        : spiffe://oricastle.demo/ns/agents/sa/mtls-server
+Parent ID        : spiffe://oricastle.demo/spire/agent/k8s_psat/spire-demo/b8d23616-dcf4-400f-bd11-3d9e7e4693e6
+Selector         : k8s:pod-uid:aa49b557-f410-4b47-bc59-8862d5089d8f
+
+Entry ID         : spire-demo.f5099d1f-59e8-4ddf-b203-eafdef2156e9
+SPIFFE ID        : spiffe://oricastle.demo/ns/spire-server/sa/spire-spiffe-oidc-discovery-provider
+Parent ID        : spiffe://oricastle.demo/spire/agent/k8s_psat/spire-demo/b8d23616-dcf4-400f-bd11-3d9e7e4693e6
+Selector         : k8s:pod-uid:1598238d-f63b-49ac-9bdd-7d1811e291da
+...
+```
+
+(Output abbreviated. Each entry includes `Revision`, `X509-SVID TTL`, and
+`JWT-SVID TTL` fields as well.)
 
 **What happened behind the scenes**: the SPIRE Controller Manager watched
 the `ClusterSPIFFEID` resources you applied in Step 4. For each one, it
@@ -299,7 +391,7 @@ the Bottom Turtle dissolves in front of you.
 First, inspect the pod to confirm it really has no credentials of any kind:
 
 ```bash
-POD=$(kubectl -n agents get pod -l app.kubernetes.io/name=workload-a \
+POD=$(kubectl -n agents get pod -l app.kubernetes.io/name=mtls-client \
   -o jsonpath='{.items[0].metadata.name}')
 
 kubectl -n agents describe pod "$POD" | grep -E "Environment|Mounts:"
@@ -317,41 +409,125 @@ You should see:
      pod. This is unused as a credential by our workload; Kubernetes just
      mounts it automatically.
 
-Now fetch the SVID from inside the pod:
+Now look at what the pod itself reports about its identity. The client
+binary logs its SVID on startup:
 
 ```bash
-MSYS_NO_PATHCONV=1 kubectl -n agents exec "$POD" -- \
-  /opt/spire/bin/spire-agent api fetch x509 \
-  -socketPath /spiffe-workload-api/spire-agent.sock
+kubectl -n agents logs "$POD" | head -5
 ```
 
 You will see output like:
 
 ```
-SPIFFE ID:        spiffe://oricastle.demo/ns/agents/sa/workload-a
-SVID Valid After: <timestamp>
-SVID Valid Until: <timestamp + 4h>
+client SVID: spiffe://oricastle.demo/ns/agents/sa/mtls-client
+expected server: spiffe://oricastle.demo/ns/agents/sa/mtls-server
 ```
 
 The pod has no credentials. It does not even hold a token for the Agent
-socket. It opened a connection to a local socket and asked for an identity.
-That connection told the Agent, via the Linux kernel itself, which specific
-process was calling. The Agent asked the Kubernetes kubelet which pod that
-process belonged to. The kubelet answered with pod metadata: namespace,
-service account, labels, and the pod UID. That metadata matched a
-registration entry the Controller Manager had placed there, pinned to that
-exact pod UID. The Server signed an SVID and sent it back.
+socket. It opened a connection to a local Unix domain socket
+(`/spiffe-workload-api/spire-agent.sock`, provided by the SPIFFE CSI
+driver) and asked for an identity. That connection told the SPIRE Agent,
+via the Linux kernel itself, which specific process was calling. The Agent
+asked the Kubernetes kubelet which pod that process belonged to. The
+kubelet answered with pod metadata: namespace, service account, labels,
+and the pod UID. That metadata matched a registration entry the
+Controller Manager had placed there, pinned to that exact pod UID. The
+Server signed an SVID and sent it back.
 
 No secret was ever created, stored, transmitted, or rotated. The workload
 holds a cryptographic identity and can authenticate to anything in the
 trust domain, having been handed nothing by a human and carrying nothing
 sensitive in its environment.
 
-Run the same command for `workload-b`. You will see a different SPIFFE ID,
-the same trust chain, and the same mechanism. Two pods with distinct
-verifiable identities, zero secrets between them.
+The same is true of `mtls-server`:
 
-## Step 7: Observe rotation
+```bash
+kubectl -n agents logs -l app.kubernetes.io/name=mtls-server | head -3
+```
+
+Two pods with distinct verifiable identities, zero secrets between them.
+
+## Step 7: Watch mutual authentication happen live (Milestone 2)
+
+The two pods are not just holding identities, they are *using* them. The
+client calls the server once every 15 seconds over mutual TLS. Each side
+verifies the other's SPIFFE ID before the TLS handshake completes. If
+verification fails, the connection is refused before any application
+data flows.
+
+Stream both log feeds in parallel to see it happen:
+
+```bash
+# Terminal 1: client
+kubectl -n agents logs -f -l app.kubernetes.io/name=mtls-client
+
+# Terminal 2: server
+kubectl -n agents logs -f -l app.kubernetes.io/name=mtls-server
+```
+
+Client log (trimmed):
+
+```
+client SVID: spiffe://oricastle.demo/ns/agents/sa/mtls-client
+expected server: spiffe://oricastle.demo/ns/agents/sa/mtls-server
+response (200 OK): {"hello_from":"spiffe://oricastle.demo/ns/agents/sa/mtls-server","you_are":"spiffe://oricastle.demo/ns/agents/sa/mtls-client","at":"..."}
+```
+
+Server log (trimmed):
+
+```
+server SVID: spiffe://oricastle.demo/ns/agents/sa/mtls-server
+listening on :8443
+request from spiffe://oricastle.demo/ns/agents/sa/mtls-client
+request from spiffe://oricastle.demo/ns/agents/sa/mtls-client
+```
+
+Two things are worth noticing.
+
+1. On the server side, every incoming request is attributed to a specific,
+   verified SPIFFE ID. The ID was not sent as a header or bearer token; it
+   was read from the peer certificate presented during the TLS handshake.
+   An attacker cannot forge this value without also forging a certificate
+   the SPIRE trust bundle accepts, which would require compromising the
+   SPIRE Server itself.
+
+2. On the client side, the response includes `"you_are": "<client SPIFFE ID>"`
+   echoed back by the server. This means the mutual TLS really was mutual:
+   the server saw the client's identity. If the client had been running
+   without a valid SVID, the server would have refused the connection
+   before `/echo` was called.
+
+No application-level authorization is enforced by the server in this demo
+beyond "the caller is a member of the trust domain." Who is allowed to
+call which endpoint with what scope is the subject of later work.
+
+### The go-spiffe code behind all this
+
+The Go source lives in [code/mtls/](../code/mtls/) and is about 100 lines
+per binary. The essential pattern, from
+[code/mtls/server/main.go](../code/mtls/server/main.go):
+
+```go
+source, err := workloadapi.NewX509Source(ctx,
+    workloadapi.WithClientOptions(workloadapi.WithAddr(socketPath)))
+
+tlsCfg := tlsconfig.MTLSServerConfig(
+    source, source,
+    tlsconfig.AuthorizeMemberOf(trustDomain),
+)
+
+srv := &http.Server{Addr: ":8443", TLSConfig: tlsCfg}
+srv.ListenAndServeTLS("", "")
+```
+
+That is essentially the whole thing. The `workloadapi.NewX509Source`
+constructor connects to the Agent socket and keeps the SVID and trust
+bundle automatically refreshed. `tlsconfig.MTLSServerConfig` builds a
+`*tls.Config` wired to that source and requires the client to present
+a peer certificate that passes the specified authorization policy. The
+rest is standard Go `net/http`.
+
+## Step 8: Observe rotation
 
 SVIDs are 4h by default in the hardened chart. If you want to see rotation
 in the demo timeframe, override in `values-spire.yaml`:

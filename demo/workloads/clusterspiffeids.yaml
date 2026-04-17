@@ -1,29 +1,32 @@
 # Declarative workload identity.
 #
-# This is what replaces hand-running `spire-server entry create`. The SPIRE
-# Controller Manager watches ClusterSPIFFEID resources and reconciles them
-# into registration entries on the SPIRE Server. Git-committable, audit-
-# friendly, PR-reviewable — this is how real deployments work.
+# The SPIRE Controller Manager watches these ClusterSPIFFEID resources and
+# reconciles them into registration entries on the SPIRE Server. Editing
+# this file and running `kubectl apply` is the entire identity-policy
+# workflow. No ad-hoc `entry create` commands required.
 #
-# The `spiffeIDTemplate` is a Go template with access to pod/namespace
-# metadata. Below we derive the SPIFFE ID from the service account name,
-# which ties identity to the K8s RBAC boundary.
+# The spiffeIDTemplate is a Go template with access to pod/namespace
+# metadata. Below, the SPIFFE ID path includes the pod's namespace and
+# service account name, which ties identity to the Kubernetes RBAC boundary
+# and ensures two pods with different service accounts get different
+# SPIFFE IDs even if their labels overlap.
 #
-# The `podSelector` is the authorization policy: only pods matching these
-# labels in the matched namespaces will be issued this SPIFFE ID.
+# The podSelector is the authorization policy on identity issuance: only
+# pods matching these labels in namespaces matching namespaceSelector will
+# be issued the corresponding SPIFFE ID.
 
 ---
 apiVersion: spire.spiffe.io/v1alpha1
 kind: ClusterSPIFFEID
 metadata:
-  name: workload-a
+  name: mtls-server
 spec:
-  # spiffe://oricastle.demo/ns/agents/sa/workload-a
+  # spiffe://oricastle.demo/ns/agents/sa/mtls-server
   spiffeIDTemplate: 'spiffe://{{ .TrustDomain }}/ns/{{ .PodMeta.Namespace }}/sa/{{ .PodSpec.ServiceAccountName }}'
   podSelector:
     matchLabels:
-      app.kubernetes.io/name: workload-a
-      com.oricastle.workload: "a"
+      app.kubernetes.io/name: mtls-server
+      com.oricastle.workload: "mtls-server"
   namespaceSelector:
     matchLabels:
       spire-managed: "true"
@@ -32,13 +35,13 @@ spec:
 apiVersion: spire.spiffe.io/v1alpha1
 kind: ClusterSPIFFEID
 metadata:
-  name: workload-b
+  name: mtls-client
 spec:
   spiffeIDTemplate: 'spiffe://{{ .TrustDomain }}/ns/{{ .PodMeta.Namespace }}/sa/{{ .PodSpec.ServiceAccountName }}'
   podSelector:
     matchLabels:
-      app.kubernetes.io/name: workload-b
-      com.oricastle.workload: "b"
+      app.kubernetes.io/name: mtls-client
+      com.oricastle.workload: "mtls-client"
   namespaceSelector:
     matchLabels:
       spire-managed: "true"
